@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.30
+
+- Try Joyride on Android 12. Support is experimental, with limited text editing and keyboard shortcuts.
+- On Android 13 and later, Joyride can type directly into more rich-text editors, including Samsung Notes.
+
 ## 0.1.29
 
 - Start Joyride from Quick Settings to stay in the app you’re using. The widget also keeps your place. Starting inside Joyride still opens the home screen.

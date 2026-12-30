@@ -4,7 +4,7 @@ An experimental port of OpenAI's Skydive to Android. **[Install Here](https://gi
 
 Joyride requires access to OpenAI’s Skydive, which is currently available to **ChatGPT Pro** users in supported regions outside the EU, Switzerland and the UK. See the [OpenAI announcement](https://openai.com/index/meet-skydive/) for full eligibility criteria.
 
-Joyride supports 32-bit and 64-bit ARM phones running **Android 13 or later**. Android 12 support is experimental in source builds. Typing requires an accessible text field, and some keyboard shortcuts are unavailable.
+The same APK works on 32-bit and 64-bit ARM phones running **Android 12 or later**. Android 12 support is experimental. On Android 12, typing requires an accessible text field and some keyboard shortcuts are unavailable.
 
 [![Discord](https://img.shields.io/discord/1544483755685585028?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/qYBbGmwBhr)
 
@@ -52,7 +52,7 @@ The [device benchmark](docs/benchmark.md) runs locally without a ChatGPT account
 
 Bump `versionCode` and `versionName` in `app/build.gradle.kts`. Point `SKYDROID_KEY_DIR` (default `~/.local/share/skydroid`) at the original `release.p12` (alias `skydroid`) and its one-line `password` file.
 
-Run `./scripts/release.sh` to test, sign, and verify. Attach `joyride.apk` and `joyride.apk.sha256` from `app/build/outputs/apk/release/` to a private GitHub Release.
+Run `./scripts/release.sh` to test, sign, and verify. Attach `joyride.apk` and `joyride.apk.sha256` from `app/build/outputs/apk/release/` to the GitHub release.
 
 ---
 

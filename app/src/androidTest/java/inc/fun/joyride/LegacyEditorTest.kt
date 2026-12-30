@@ -4,8 +4,12 @@ import android.app.UiAutomation
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.annotation.RequiresApi
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
@@ -31,13 +35,6 @@ class LegacyEditorTest {
         // On a fresh installation the package can be visible before Accessibility
         // has registered its service. Wait for that service, not a fixed delay.
         val manager = driver.targetContext.getSystemService(AccessibilityManager::class.java)!!
-        fun awaitReady(step: String, ready: () -> Boolean) {
-            val deadline = SystemClock.uptimeMillis() + 15_000
-            while (!ready()) {
-                if (SystemClock.uptimeMillis() >= deadline) fail("Timed out waiting for $step")
-                SystemClock.sleep(50)
-            }
-        }
         awaitReady("the debug service to appear in Accessibility") {
             manager.installedAccessibilityServiceList.any {
                 val service = it.resolveInfo.serviceInfo
@@ -52,10 +49,22 @@ class LegacyEditorTest {
                 var matches = false
                 driver.runOnMainSync {
                     actual = "the fixture is not the active window"
-                    val target = SkydiveWindows.instance?.target() ?: return@runOnMainSync
+                    val ax = SkydiveWindows.instance ?: return@runOnMainSync
+                    val target = ax.target() ?: return@runOnMainSync
                     if (target.app != fixture) return@runOnMainSync
                     actual = "the fixture has no focused editor"
-                    val editor = target.editor ?: return@runOnMainSync
+                    if (target.editor == null) return@runOnMainSync
+                    val editor = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return@runOnMainSync
+                    actual = "focused editor isn't visible"
+                    if (!editor.refresh() || !editor.isVisibleToUser) return@runOnMainSync
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        actual = "waiting for title input connection"
+                        val ime = ax.inputMethod ?: return@runOnMainSync
+                        actual = "IME title=${ime.currentInputEditorInfo?.fieldId == LegacyEditorActivity.TITLE}, started=${ime.currentInputStarted}"
+                        if (ime.currentInputEditorInfo?.packageName != fixture ||
+                            ime.currentInputEditorInfo?.fieldId != LegacyEditorActivity.TITLE ||
+                            !ime.currentInputStarted || ime.currentInputConnection == null) return@runOnMainSync
+                    }
                     val value = if (editor.isShowingHintText) "" else editor.text?.toString().orEmpty()
                     actual = "length ${value.length}, selection ${editor.textSelectionStart}..${editor.textSelectionEnd}"
                     matches = value == text && (editor.isShowingHintText && text.isEmpty() ||
@@ -83,7 +92,7 @@ class LegacyEditorTest {
                 driver.runOnMainSync { connected = SkydiveWindows.instance != null }
                 connected
             }
-            val launch = shell("am start -W -n $component")
+            val launch = shell("am start -W --activity-clear-task -n $component")
             assertTrue(launch, launch.contains("Status: ok"))
             expect("", 0)
             edit("abc")
@@ -94,8 +103,11 @@ class LegacyEditorTest {
             expect("abc", 0, 3)
             edit("a😀b", replace = true)
             expect("a😀b", 4)
-            // Android 13+ uses the regular IME. The remaining assertions cover API 31–32 only.
-            if (Build.VERSION.SDK_INT >= 33) return
+            if (Build.VERSION.SDK_INT >= 33) {
+                checkVirtualEditor(checkNotNull(SkydiveWindows.instance), fixture, ::shell)
+                return
+            }
+            // Android 12 and 12L edit the focused accessibility node directly.
             edit(key = "shift+left")
             expect("a😀b", 3, 4)
             edit(key = "shift+left", accepted = false)
@@ -129,6 +141,80 @@ class LegacyEditorTest {
             if (initial == "null") shell("settings delete secure $services")
             else shell("settings put secure $services ''")
             shell("input keyevent HOME")
+        }
+    }
+
+    private fun awaitReady(step: String, ready: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        while (!ready()) {
+            if (SystemClock.uptimeMillis() >= deadline) fail("Timed out waiting for $step")
+            SystemClock.sleep(50)
+        }
+    }
+
+    // Exercise the real onStartInput callback, which runs only during a session.
+    // Supply the two fields observe() needs without starting capture or a peer.
+    @RequiresApi(33)
+    private fun checkVirtualEditor(ax: SkydiveWindows, fixture: String,
+                                   shell: (String) -> String) {
+        val driver = InstrumentationRegistry.getInstrumentation()
+        val owner = SkydiveForeground()
+        val clazz = SkydiveForeground::class.java
+        @Suppress("UNCHECKED_CAST")
+        val current = clazz.getDeclaredField("current").apply { isAccessible = true }
+            .get(null) as MutableStateFlow<SkydiveForeground?>
+        driver.runOnMainSync {
+            clazz.getDeclaredField("ax").apply { isAccessible = true }.set(owner, ax)
+            clazz.getDeclaredField("screen").apply { isAccessible = true }.set(owner,
+                ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds)
+            check(current.compareAndSet(null, owner))
+        }
+        try {
+            fun focused() = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            fun awaitField(id: Int, step: String, matches: (AccessibilityNodeInfo) -> Boolean) {
+                awaitReady(step) {
+                    var ready = false
+                    driver.runOnMainSync {
+                        val field = focused() ?: return@runOnMainSync
+                        val ime = ax.inputMethod ?: return@runOnMainSync
+                        ready = ime.currentInputEditorInfo?.fieldId == id && ime.currentInputStarted &&
+                            ime.currentInputEditorInfo?.packageName == fixture &&
+                            ime.currentInputConnection != null && ax.target()?.app == fixture && matches(field)
+                    }
+                    ready
+                }
+            }
+            // Move into a visible body, as when leaving a note title. A field
+            // auto-focused before first layout cannot prove visibility at input start.
+            shell("input keyevent TAB")
+            awaitField(LegacyEditorActivity.BODY, "focused host with one unfocused editable child and a live IME") { host ->
+                val child = host.getChild(0) ?: return@awaitField false
+                host.isFocused && !host.isEditable && host.childCount == 1 &&
+                    !child.isFocused && child.isEditable && child.isVisibleToUser
+            }
+            val sample = "안녕하세요 Joyride"
+            lateinit var target: SkydiveWindows.Target
+            driver.runOnMainSync {
+                target = checkNotNull(ax.target())
+                check(target.editor == null)
+                val replace = JSONObject().put("require_selection", true)
+                assertFalse(SkydiveEditor.apply(ax, target, replace, "unsafe"))
+                assertTrue("Direct typing refused despite a live IME and one editable child",
+                    SkydiveEditor.apply(ax, target, JSONObject(), sample))
+            }
+            awaitField(LegacyEditorActivity.BODY, "exact text from one direct commit") { host ->
+                val node = host.getChild(0)
+                node?.refresh() == true && node.text?.toString() == sample
+            }
+            shell("input keyevent TAB")
+            awaitField(LegacyEditorActivity.NEXT, "next field in the same window") {
+                it.isEditable && it.isFocused && it.hintText == "Next field"
+            }
+            driver.runOnMainSync {
+                assertFalse("Stale command followed focus", SkydiveEditor.apply(ax, target, JSONObject(), "stale"))
+            }
+        } finally {
+            driver.runOnMainSync { current.value = null; ax.clearBinding() }
         }
     }
 }

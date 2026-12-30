@@ -44,7 +44,7 @@ node --test tests/*.test.mjs
 ./gradlew connectedDebugAndroidTest  # Set ANDROID_SERIAL first
 ```
 
-To test Android 12 editing on a fresh emulator, see [scripts/test-android12.sh](scripts/test-android12.sh).
+Run [scripts/test-editor.sh](scripts/test-editor.sh) on a fresh emulator to test Android 12 text editing or virtual editors on Android 13 and later.
 
 The [device benchmark](docs/benchmark.md) runs locally without a ChatGPT account.
 
